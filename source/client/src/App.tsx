@@ -29,7 +29,7 @@ import { music, sounds } from "./sound";
  * controls are hidden there and vs-Computer + piece showcase remain.
  * The export script flips this to `true` in the packaged copy.
  */
-const STANDALONE = true;
+const STANDALONE = false;
 
 // Standalone equivalents of the space SDK helpers (input limits mirror
 // the server schemas in ../../server/src/actions.ts).
@@ -641,7 +641,7 @@ function Home({
           </div>
           {!STANDALONE && (
             <p className="mt-2 text-center text-xs text-[var(--dim)]">
-              Complete game code in one ZIP — ready to upload and host on GitHub Pages.
+              Free peer-to-peer multiplayer — create a room, share the code, play with a friend. Keep this tab open while hosting.
             </p>
           )}
 

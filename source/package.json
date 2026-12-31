@@ -2,7 +2,7 @@
   "name": "chessz",
   "private": true,
   "version": "1.0.0",
-  "description": "CHESSZ — 3D chess game (vs Computer, piece showcase; online rooms need the server in server/)",
+  "description": "CHESSZ \u2014 3D chess game (vs Computer, piece showcase, free PeerJS/WebRTC multiplayer rooms)",
   "type": "module",
   "scripts": {
     "build": "bun ./client/build.mjs"
@@ -11,7 +11,8 @@
     "@tanstack/react-query": "5.100.10",
     "react": "19.2.5",
     "react-dom": "19.2.5",
-    "three": "0.180.0"
+    "three": "0.180.0",
+    "peerjs": "^1.5.5"
   },
   "devDependencies": {
     "@types/react": "19.2.14",

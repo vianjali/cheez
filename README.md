@@ -38,17 +38,22 @@ Three.js and Tailwind CSS.
 Any other static host works the same way (Netlify, Vercel, Cloudflare
 Pages): publish the folder containing `index.html`.
 
-## Important: online multiplayer needs a server
+## Online multiplayer — free, no server (PeerJS / WebRTC)
 
-GitHub Pages only serves static files — it cannot run a backend.
-So on the hosted copy:
+Create Room / Join with a code / in-room chat all work on the static
+GitHub Pages copy, with no backend and no cost:
 
-- **Works:** Play vs Computer (3 levels), View Pieces showcase,
-  3D board with rotate/zoom, sword captures, sounds and music.
-- **Does not work:** Create Room / Join with a code / in-room chat.
-  Those need the multiplayer server in `source/server/` running on a
-  backend host with a database. The room controls are hidden in this
-  hosted build so nothing looks broken.
+- The host's browser registers the room code on the free public PeerJS
+  broker (signalling only) and acts as the authoritative game host —
+  it validates every move with the shared chess engine in
+  `source/server/src/chess.ts` and pushes updates to the guest over a
+  direct WebRTC data channel (`source/client/src/api.ts`).
+- The guest just enters the 6-letter code; no account needed.
+- Trade-off of serverless P2P: **the host must keep the game tab open**
+  while playing. If the guest disconnects, re-joining with the same
+  code from the same browser restores their seat.
+- Also works as before: Play vs Computer (3 levels), View Pieces
+  showcase, 3D board with rotate/zoom, sword captures, sounds, music.
 
 ## Play it on your own computer
 
