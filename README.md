@@ -84,3 +84,16 @@ This produces `source/dist/` — the same static site as the ZIP root.
 All sounds are free CC0 recordings: sword swings/clashes by StarNinjas,
 RPG effects by Kenney, background music loop by isaiah658
 (via OpenGameArt).
+
+## Install as an app (PWA) + chess clock
+
+- Open the game in Chrome and tap **📲 Install App** on the home screen
+  (or browser menu ⋮ → Install app) to add CHESSZ to your home screen
+  as a light standalone app. On iPhone Safari: Share ⬆️ → Add to Home
+  Screen. A service worker caches the game for fast repeat loads.
+- **Timer:** pick No timer / 1 / 3 / 5 / 10 / 15 / 30 minutes per player
+  (plus optional +2s/+5s increment) on the home screen before starting.
+  It applies to Play vs Computer and to a room you create (your friend
+  sees the same clocks; the host's clock is authoritative). The clock
+  starts when the game starts, only the side to move counts down, it
+  turns red under 30 seconds, and running out of time loses the game.

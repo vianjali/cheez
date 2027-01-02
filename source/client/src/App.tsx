@@ -21,6 +21,10 @@ import { api } from "./api";
 import { ChessScene, type ShowcaseAnim } from "./three/Scene";
 import { PIECE_INFO } from "./three/pieces";
 import { bestMove, type Difficulty } from "./ai";
+import {
+  formatClock, freshClock, remainingMs, stoppedClock, timeControlLabel,
+  TIME_PRESETS, type ClockState, type TimeControl,
+} from "./clock";
 import { music, sounds } from "./sound";
 
 /**
@@ -54,6 +58,8 @@ type Room = {
   drawOffer: Color | null;
   rematchOffer: Color | null;
   check: boolean;
+  timeControl: TimeControl;
+  clock: ClockState;
   messages: {
     id: number;
     senderColor: Color;
@@ -242,6 +248,166 @@ function MusicButton({
       </svg>
       Music {on ? "On" : "Off"}
     </button>
+  );
+}
+
+
+/** Re-render ticking "now" while a clock is running (for live countdown). */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 100);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+/** One player's chess clock. Red pulse under 30 seconds. */
+function ClockBadge({
+  clock, color, now, label,
+}: {
+  clock: ClockState;
+  color: Color;
+  now: number;
+  label?: string;
+}) {
+  const ms = remainingMs(clock, color, now);
+  if (ms === null) return null;
+  const running = clock.running === color;
+  const low = ms < 30_000;
+  return (
+    <span
+      aria-label={`${label ?? (color === "w" ? "White" : "Black")} clock ${formatClock(ms)}`}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-base font-bold tabular-nums ${
+        low
+          ? "animate-pulse border-red-500 bg-red-950/70 text-red-300"
+          : running
+            ? "border-[var(--accent)] bg-[var(--bg)] text-[var(--accent)]"
+            : "border-[var(--border)] bg-[var(--bg)]/60 text-[var(--dim)]"
+      }`}
+    >
+      ⏱ {formatClock(ms)}
+    </span>
+  );
+}
+
+/** Timer presets + increment, chosen before the game starts. */
+function TimeControlPicker({
+  preset, setPreset, increment, setIncrement,
+}: {
+  preset: string;
+  setPreset: (v: string) => void;
+  increment: string;
+  setIncrement: (v: string) => void;
+}) {
+  return (
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)]/60 px-3 py-3">
+      <p className="text-sm font-semibold">⏰ Timer <span className="font-normal text-[var(--dim)]">(per player)</span></p>
+      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Time control">
+        {TIME_PRESETS.map((t) => (
+          <button
+            key={t.value}
+            type="button"
+            aria-pressed={preset === t.value}
+            onClick={() => setPreset(t.value)}
+            className={`rounded-full border px-3 py-1 text-sm transition active:scale-[0.97] ${
+              preset === t.value
+                ? "border-[var(--accent)] bg-[var(--accent)] font-bold text-[var(--on-accent)]"
+                : "border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:border-[var(--accent)]/70"
+            }`}
+            style={{ minHeight: "2.25rem" }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {preset !== "none" && (
+        <div className="mt-2.5">
+          <Segmented
+            label="Increment"
+            value={increment}
+            onChange={setIncrement}
+            options={[
+              { value: "0", label: "No increment" },
+              { value: "2", label: "+2 sec/move" },
+              { value: "5", label: "+5 sec/move" },
+            ]}
+          />
+        </div>
+      )}
+      <p className="mt-2 text-xs text-[var(--dim)]">
+        Applies to the room you create and to Play vs Computer. Clock starts when the game starts.
+      </p>
+    </div>
+  );
+}
+
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: string }>;
+};
+
+/**
+ * PWA install: real "Install App" button when Chrome offers the prompt,
+ * short home-screen instructions on iPhone Safari (no prompt there).
+ */
+function InstallButton() {
+  const [deferred, setDeferred] = useState<InstallPromptEvent | null>(
+    () =>
+      (window as unknown as { __chesszInstallPrompt?: InstallPromptEvent })
+        .__chesszInstallPrompt ?? null,
+  );
+  const [installed, setInstalled] = useState(
+    () =>
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as unknown as { standalone?: boolean }).standalone === true,
+  );
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferred(e as InstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setInstalled(true);
+      setDeferred(null);
+    };
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+  if (installed) {
+    return (
+      <p className="text-center text-xs text-[var(--dim)]">✓ CHESSZ app installed on this device</p>
+    );
+  }
+  if (deferred) {
+    return (
+      <button
+        type="button"
+        className={`${btnGold} w-full py-1 text-base`}
+        onClick={async () => {
+          await deferred.prompt();
+          const choice = await deferred.userChoice.catch(() => null);
+          if (choice?.outcome === "accepted") setInstalled(true);
+          setDeferred(null);
+        }}
+      >
+        📲 Install App — Home Screen Shortcut
+      </button>
+    );
+  }
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  return (
+    <p className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/60 px-3 py-2 text-center text-xs text-[var(--dim)]">
+      {isIOS
+        ? "📲 iPhone par install: Safari me Share ⬆️ dabao → “Add to Home Screen”"
+        : "📲 Install: browser menu ⋮ → “Install app” / “Add to Home screen”"}
+    </p>
   );
 }
 
@@ -487,13 +653,22 @@ function Home({
   name: string;
   setName: (n: string) => void;
   onRoom: (code: string) => void;
-  onComputer: (d: Difficulty) => void;
+  onComputer: (d: Difficulty, tc: TimeControl) => void;
   onShowcase: () => void;
 } & MusicProps) {
   const token = useMemo(playerToken, []);
   const [color, setColor] = useState<"w" | "b" | "random">("random");
   const [joinCode, setJoinCode] = useState("");
   const [difficulty, setDifficulty] = useState<Difficulty>("medium");
+  const [timePreset, setTimePreset] = useState("none");
+  const [increment, setIncrement] = useState("0");
+  const timeControl: TimeControl = {
+    initialMs:
+      TIME_PRESETS.find((t) => t.value === timePreset)?.minutes != null
+        ? (TIME_PRESETS.find((t) => t.value === timePreset)?.minutes as number) * 60_000
+        : null,
+    incrementMs: Number(increment) * 1000,
+  };
   const [notice, setNotice] = useState("");
   const demoState = useMemo(initialState, []);
 
@@ -505,7 +680,7 @@ function Home({
     return true;
   };
   const create = useMutation({
-    mutationFn: () => api.createRoom({ name: name.trim(), token, color }),
+    mutationFn: () => api.createRoom({ name: name.trim(), token, color, timeControl }),
     onSuccess: (room) => { sounds.start(); onRoom(room.code); },
     onError: (e) => setNotice(e instanceof Error ? e.message : "Could not create the room."),
   });
@@ -551,6 +726,14 @@ function Home({
 
       <main className="mx-auto w-full max-w-md flex-1 px-4 pb-safe pt-3 sm:max-w-lg md:mx-0 md:w-[420px] md:flex-none md:overflow-y-auto md:border-l md:border-[var(--border)] md:px-6 md:py-8 lg:w-[460px]">
         <div className="rise-in">
+          <div className="mb-5">
+            <TimeControlPicker
+              preset={timePreset}
+              setPreset={setTimePreset}
+              increment={increment}
+              setIncrement={setIncrement}
+            />
+          </div>
           {!STANDALONE && (
           <>
           <label className="block text-sm text-[var(--dim)]" htmlFor="player-name">
@@ -627,7 +810,7 @@ function Home({
                 { value: "hard", label: "Hard" },
               ]}
             />
-            <button type="button" className={`${btnGhost} w-full py-1 text-base`} onClick={() => { sounds.start(); onComputer(difficulty); }}>
+            <button type="button" className={`${btnGhost} w-full py-1 text-base`} onClick={() => { sounds.start(); onComputer(difficulty, timeControl); }}>
               Play vs Computer
             </button>
             <button
@@ -637,7 +820,8 @@ function Home({
             >
               View Pieces — Every 3D Model One by One
             </button>
-            
+            <InstallButton />
+
           </div>
           {!STANDALONE && (
             <p className="mt-2 text-center text-xs text-[var(--dim)]">
@@ -732,12 +916,21 @@ function RoomGame({
   const sel = useSelection(state, myColor, canMove, (from, to, promotion) =>
     moveMut.mutate({ from, to, promotion }),
   );
+  const timeoutWinner: Color | null = (room?.result ?? "").includes("Time out — White wins")
+    ? "w"
+    : (room?.result ?? "").includes("Time out — Black wins")
+      ? "b"
+      : null;
   const roomOutcome: GameOutcome =
     room?.status !== "finished" || !myColor
       ? null
       : (room.result ?? "").startsWith("Draw")
         ? "draw"
-        : (room.history[room.history.length - 1] ?? "").includes("#")
+        : timeoutWinner
+          ? timeoutWinner === myColor
+            ? "win"
+            : "lose"
+          : (room.history[room.history.length - 1] ?? "").includes("#")
           ? other(state.turn) === myColor
             ? "win"
             : "lose"
@@ -747,6 +940,7 @@ function RoomGame({
             ? "win"
             : "lose";
   useMoveSounds(room?.history ?? [], room?.status === "finished", roomOutcome);
+  const roomNow = useNow(room?.status === "playing" && room?.clock.running !== null);
 
   const messages = room?.messages ?? [];
   const chatVisible = chatOpen;
@@ -867,7 +1061,10 @@ function RoomGame({
           </span>
           <CapturedRow board={state.board} color={color} />
         </span>
-        {isTurn && <span className="turn-dot ml-auto h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400" aria-label="Turn" />}
+        {room.timeControl.initialMs !== null && (
+          <ClockBadge clock={room.clock} color={color} now={roomNow} label={name ?? undefined} />
+        )}
+        {isTurn && <span className="turn-dot h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400" aria-label="Turn" />}
       </div>
     );
   };
@@ -895,6 +1092,9 @@ function RoomGame({
             {playerPlate(other(orientation))}
             {playerPlate(orientation)}
           </div>
+          {room.timeControl.initialMs !== null && room.status !== "waiting" && (
+            <p className="pt-1.5 text-center text-xs text-[var(--dim)]">⏰ {timeControlLabel(room.timeControl)}</p>
+          )}
           <p role="status" className="py-2 text-center text-sm font-medium">
             {statusLine}
           </p>
@@ -944,6 +1144,7 @@ function RoomGame({
           {room.status === "waiting" && (
             <div className="glass rise-in absolute inset-x-4 bottom-4 rounded-2xl p-4 text-center sm:inset-x-auto sm:left-1/2 sm:w-96 sm:-translate-x-1/2">
               <p className="text-sm text-[var(--dim)]">Send this code to your friend — they'll enter it to join:</p>
+              <p className="mt-1 text-xs text-[var(--dim)]">⏰ {timeControlLabel(room.timeControl)}{room.timeControl.initialMs !== null ? " — clock starts when your friend joins" : ""}</p>
               <p className="gold-text my-1 font-[family-name:var(--font-display)] text-4xl font-bold tracking-[0.3em]">
                 {code}
               </p>
@@ -1074,9 +1275,10 @@ function RoomGame({
 
 // --------------------------------------------------------- Computer game ----
 function ComputerGame({
-  difficulty, onLeave, musicOn, onToggleMusic,
+  difficulty, timeControl, onLeave, musicOn, onToggleMusic,
 }: {
   difficulty: Difficulty;
+  timeControl: TimeControl;
   onLeave: () => void;
 } & MusicProps) {
   const [state, setState] = useState<GameState>(initialState);
@@ -1087,10 +1289,53 @@ function ComputerGame({
   const [viewReset, setViewReset] = useState(0);
   const [hint, setHint] = useState<{ from: number; to: number; san: string } | null>(null);
   const oc = outcome(state);
-  const finished = oc.kind !== "playing";
+  // Chess clock (starts at game start, White counting first).
+  const [clock, setClock] = useState<ClockState>(() => freshClock(timeControl));
+  const [timeoutWinner, setTimeoutWinner] = useState<Color | null>(null);
+  const finished = oc.kind !== "playing" || timeoutWinner !== null;
   const canMove = !finished && state.turn === playerColor;
+  const clockNow = useNow(!finished && clock.running !== null);
+
+  // Flag fall: side to move hits zero -> game over on time.
+  useEffect(() => {
+    if (finished || clock.running === null) return;
+    const ms = remainingMs(clock, clock.running, clockNow);
+    if (ms !== null && ms <= 0) {
+      const flagged = clock.running;
+      setClock((c) => ({
+        ...stoppedClock(c),
+        whiteMs: flagged === "w" ? 0 : c.whiteMs,
+        blackMs: flagged === "b" ? 0 : c.blackMs,
+      }));
+      setTimeoutWinner(other(flagged));
+      sounds.checkmate();
+    }
+  }, [clock, clockNow, finished]);
 
   const play = (move: Move) => {
+    if (timeoutWinner !== null) return;
+    const mover = state.turn;
+    if (timeControl.initialMs !== null) {
+      const remaining = remainingMs(clock, mover);
+      if (remaining !== null && remaining <= 0) {
+        // Flagged before completing the move — move does not count.
+        setClock((c) => ({
+          ...stoppedClock(c),
+          whiteMs: mover === "w" ? 0 : c.whiteMs,
+          blackMs: mover === "b" ? 0 : c.blackMs,
+        }));
+        setTimeoutWinner(other(mover));
+        return;
+      }
+      const next = applyMove(state, move).state;
+      const nextOc = outcome(next);
+      setClock({
+        whiteMs: mover === "w" ? (remaining ?? 0) + timeControl.incrementMs : clock.whiteMs,
+        blackMs: mover === "b" ? (remaining ?? 0) + timeControl.incrementMs : clock.blackMs,
+        running: nextOc.kind === "playing" ? next.turn : null,
+        updatedAt: nextOc.kind === "playing" ? Date.now() : null,
+      });
+    }
     setHistory((h) => [...h, toSan(state, move)]);
     setState(applyMove(state, move).state);
     setLastMove({ from: move.from, to: move.to });
@@ -1102,7 +1347,11 @@ function ComputerGame({
   });
   const computerOutcome: GameOutcome = !finished
     ? null
-    : oc.kind === "checkmate"
+    : timeoutWinner !== null
+      ? timeoutWinner === playerColor
+        ? "win"
+        : "lose"
+      : oc.kind === "checkmate"
       ? oc.winner === playerColor
         ? "win"
         : "lose"
@@ -1113,11 +1362,7 @@ function ComputerGame({
     if (finished || state.turn === playerColor) return;
     const timer = window.setTimeout(() => {
       const move = bestMove(state, difficulty);
-      if (move) {
-        setHistory((h) => [...h, toSan(state, move)]);
-        setState(applyMove(state, move).state);
-        setLastMove({ from: move.from, to: move.to });
-      }
+      if (move) play(move);
     }, 750);
     return () => window.clearTimeout(timer);
   }, [state, playerColor, difficulty, finished]);
@@ -1128,6 +1373,8 @@ function ComputerGame({
     setHistory([]);
     setLastMove(null);
     setHint(null);
+    setClock(freshClock(timeControl));
+    setTimeoutWinner(null);
     sel.setSelected(null);
   };
 
@@ -1142,7 +1389,9 @@ function ComputerGame({
 
   const orientation = flipped ? other(playerColor) : playerColor;
   const resultText =
-    oc.kind === "checkmate"
+    timeoutWinner !== null
+      ? `⏰ Time out — ${timeoutWinner === "w" ? "White" : "Black"} wins${timeoutWinner === playerColor ? " — You won! 🎉" : ""}`
+      : oc.kind === "checkmate"
       ? oc.winner === playerColor
         ? "You won — Checkmate! 🎉"
         : "Computer won — Checkmate."
@@ -1199,13 +1448,24 @@ function ComputerGame({
           <p role="status" className="flex-1 text-center text-base font-medium">{statusLine}</p>
           <span className="rounded-full border border-[var(--accent)]/60 px-3 py-1 text-xs font-semibold text-[var(--accent)]">
             {difficulty === "easy" ? "Easy" : difficulty === "medium" ? "Medium" : "Hard"}
+            {timeControl.initialMs !== null ? ` · ⏰ ${timeControlLabel(timeControl)}` : ""}
           </span>
         </header>
-        <div className="mx-auto flex w-full max-w-2xl items-center justify-between px-4 pt-2 text-sm">
-          <span>Computer <CapturedRow board={state.board} color={other(playerColor)} /></span>
-          <span>
-            You <CapturedRow board={state.board} color={playerColor} />
-            {advantage > 0 && <span className="ml-1 font-bold text-emerald-300">+{advantage}</span>}
+        <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-2 px-4 pt-2 text-sm">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate">Computer</span>
+            <CapturedRow board={state.board} color={other(playerColor)} />
+            {timeControl.initialMs !== null && (
+              <ClockBadge clock={clock} color={other(playerColor)} now={clockNow} label="Computer" />
+            )}
+          </span>
+          <span className="flex min-w-0 items-center gap-2">
+            {timeControl.initialMs !== null && (
+              <ClockBadge clock={clock} color={playerColor} now={clockNow} label="Your" />
+            )}
+            <span>You</span>
+            <CapturedRow board={state.board} color={playerColor} />
+            {advantage > 0 && <span className="font-bold text-emerald-300">+{advantage}</span>}
           </span>
         </div>
 
@@ -1382,6 +1642,7 @@ export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "home" });
   const [name, setNameState] = useState(() => localStorage.getItem("chess3d-name") ?? "");
   const [difficulty, setDifficulty] = useState<Difficulty>("medium");
+  const [timeControl, setTimeControl] = useState<TimeControl>({ initialMs: null, incrementMs: 0 });
   const setName = (n: string) => {
     setNameState(n);
     localStorage.setItem("chess3d-name", n);
@@ -1422,6 +1683,7 @@ export function App() {
       return (
         <ComputerGame
           difficulty={difficulty}
+          timeControl={timeControl}
           onLeave={() => setScreen({ kind: "home" })}
           {...musicProps}
         />
@@ -1434,8 +1696,9 @@ export function App() {
           name={name}
           setName={setName}
           onRoom={(code) => setScreen({ kind: "room", code })}
-          onComputer={(d) => {
+          onComputer={(d, tc) => {
             setDifficulty(d);
+            setTimeControl(tc);
             setScreen({ kind: "computer" });
           }}
           onShowcase={() => setScreen({ kind: "showcase" })}

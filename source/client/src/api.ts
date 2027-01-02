@@ -4,9 +4,13 @@
 // chess engine, pushes room view to guest. Join connects directly to host.
 // Host must keep tab open. Guest can re-join same code/browser to reclaim seat.
 import {
-  applyMove, findLegalMove, inCheck, initialState, outcome, toSan,
+  applyMove, findLegalMove, inCheck, initialState, other, outcome, toSan,
   type Color, type GameState,
 } from "../../server/src/chess";
+import {
+  freshClock, remainingMs, stoppedClock,
+  type ClockState, type TimeControl,
+} from "./clock";
 
 export type RoomView = {
   code: string; status: "waiting" | "playing" | "finished"; state: GameState;
@@ -14,6 +18,7 @@ export type RoomView = {
   whiteName: string | null; blackName: string | null; yourColor: Color | null;
   result: string | null; drawOffer: Color | null; rematchOffer: Color | null;
   check: boolean;
+  timeControl: TimeControl; clock: ClockState;
   messages: { id: number; senderColor: Color; senderName: string; text: string; createdAt: number }[];
 };
 type InternalRoom = Omit<RoomView, "yourColor" | "check"> & {
@@ -30,14 +35,52 @@ export function newCode(): string {
   for (let i = 0; i < 6; i++) code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
   return code;
 }
-export function createRoomState(args: { code: string; name: string; token: string; color: "w"|"b"|"random" }): InternalRoom {
+function sanitizeTimeControl(raw: unknown): TimeControl {
+  const tc = (raw ?? {}) as { initialMs?: unknown; incrementMs?: unknown };
+  const initial = Number(tc.initialMs);
+  const increment = Number(tc.incrementMs);
+  return {
+    initialMs: Number.isFinite(initial) && initial > 0 ? Math.min(initial, 3_600_000) : null,
+    incrementMs: Number.isFinite(increment) && increment > 0 ? Math.min(increment, 60_000) : 0,
+  };
+}
+export function createRoomState(args: { code: string; name: string; token: string; color: "w"|"b"|"random"; timeControl?: TimeControl }): InternalRoom {
   const color: Color = args.color === "random" ? (Math.random() < 0.5 ? "w" : "b") : args.color;
+  const timeControl = sanitizeTimeControl(args.timeControl);
   return {
     code: args.code, status: "waiting", state: initialState(), history: [], lastMove: null,
     whiteName: color === "w" ? args.name : null, blackName: color === "b" ? args.name : null,
     whiteToken: color === "w" ? args.token : null, blackToken: color === "b" ? args.token : null,
     result: null, drawOffer: null, rematchOffer: null, messages: [], nextMessageId: 1,
+    timeControl, clock: { whiteMs: timeControl.initialMs, blackMs: timeControl.initialMs, running: null, updatedAt: null },
   };
+}
+/**
+ * Host-authoritative clock: settle the running side's elapsed time.
+ * Returns true if that side flagged (time out) and the game just ended.
+ * Called on every room action/poll, so a timeout lands within one poll
+ * (~1.5s) even if the player who ran out of time never moves.
+ */
+function settleClock(room: InternalRoom, now = Date.now()): boolean {
+  if (room.status !== "playing" || room.timeControl.initialMs === null) return false;
+  const running = room.clock.running;
+  if (!running || room.clock.updatedAt === null) return false;
+  const remaining = remainingMs(room.clock, running, now);
+  if (remaining === null) return false;
+  if (running === "w") room.clock.whiteMs = remaining; else room.clock.blackMs = remaining;
+  room.clock.updatedAt = now;
+  if (remaining > 0) return false;
+  room.clock.running = null; room.clock.updatedAt = null;
+  room.status = "finished";
+  room.result = `⏰ Time out — ${other(running) === "w" ? "White" : "Black"} wins`;
+  room.drawOffer = null;
+  return true;
+}
+/** (Re)start the clock: White to move, counting from game start. */
+function startClock(room: InternalRoom): void {
+  room.clock = room.status === "playing"
+    ? freshClock(room.timeControl)
+    : { whiteMs: room.timeControl.initialMs, blackMs: room.timeControl.initialMs, running: null, updatedAt: null };
 }
 function seatOf(room: InternalRoom, token: string): Color | null {
   if (room.whiteToken && room.whiteToken === token) return "w";
@@ -50,6 +93,7 @@ export function roomView(room: InternalRoom, token: string): RoomView {
     ...rest,
     state: JSON.parse(JSON.stringify(room.state)) as GameState,
     history: [...room.history], messages: room.messages.map((m) => ({ ...m })),
+    timeControl: { ...room.timeControl }, clock: { ...room.clock },
     yourColor: seatOf(room, token),
     check: room.status === "playing" && inCheck(room.state, room.state.turn),
   };
@@ -67,16 +111,19 @@ export function applyRoomAction(room: InternalRoom, action: ActionName, args: Re
       const name = String(args.name ?? "").trim().slice(0, 24);
       if (!name) throw new Error("Enter your name");
       if (seatOf(room, token)) return;
-      if (!room.whiteToken) { room.whiteName = name; room.whiteToken = token; room.status = room.blackToken ? "playing" : "waiting"; return; }
-      if (!room.blackToken) { room.blackName = name; room.blackToken = token; room.status = room.whiteToken ? "playing" : "waiting"; return; }
+      if (!room.whiteToken) { room.whiteName = name; room.whiteToken = token; room.status = room.blackToken ? "playing" : "waiting"; startClock(room); return; }
+      if (!room.blackToken) { room.blackName = name; room.blackToken = token; room.status = room.whiteToken ? "playing" : "waiting"; startClock(room); return; }
       throw new Error("This room is full — two players are already playing.");
     }
-    case "getRoom": return;
+    case "getRoom": settleClock(room); return;
     case "makeMove": {
       const seat = requireSeat(room, token);
       if (room.status === "waiting") throw new Error("The second player has not joined yet.");
       if (room.status === "finished") throw new Error("The game is already over.");
       if (room.state.turn !== seat) throw new Error("It is the other player's turn.");
+      // Flag fall beats the move: if the mover's clock already hit zero,
+      // the game ends on time and the move is not played.
+      if (settleClock(room)) return;
       const from = Number(args.from), to = Number(args.to);
       const move = findLegalMove(room.state, from, to, args.promotion as "q"|"r"|"b"|"n"|undefined);
       if (!move) throw new Error("That move is not legal.");
@@ -88,14 +135,27 @@ export function applyRoomAction(room: InternalRoom, action: ActionName, args: Re
       if (oc.kind === "checkmate") { room.status = "finished"; room.result = oc.winner === "w" ? "White wins — Checkmate!" : "Black wins — Checkmate!"; }
       else if (oc.kind === "stalemate") { room.status = "finished"; room.result = "Draw — Stalemate, no legal moves left."; }
       else if (oc.kind === "draw") { room.status = "finished"; room.result = `Draw — ${oc.reason}.`; }
+      if (room.timeControl.initialMs !== null) {
+        if (room.status === "finished") {
+          room.clock = stoppedClock(room.clock);
+        } else {
+          // Increment goes to the player who just moved; opponent's clock runs.
+          if (seat === "w") room.clock.whiteMs = (room.clock.whiteMs ?? 0) + room.timeControl.incrementMs;
+          else room.clock.blackMs = (room.clock.blackMs ?? 0) + room.timeControl.incrementMs;
+          room.clock.running = next.turn;
+          room.clock.updatedAt = Date.now();
+        }
+      }
       return;
     }
     case "resign": {
       const seat = requireSeat(room, token);
       if (room.status !== "playing") throw new Error("The game is not in progress.");
+      if (settleClock(room)) return;
       const winnerName = seat === "w" ? room.blackName : room.whiteName;
       room.status = "finished";
       room.result = `${winnerName ?? "The other player"} wins — the opponent resigned.`;
+      room.clock = stoppedClock(room.clock);
       room.drawOffer = null; return;
     }
     case "offerDraw": {
@@ -106,7 +166,7 @@ export function applyRoomAction(room: InternalRoom, action: ActionName, args: Re
     case "respondDraw": {
       const seat = requireSeat(room, token);
       if (!room.drawOffer || room.drawOffer === seat) throw new Error("There is no pending draw offer.");
-      if (args.accept) { room.status = "finished"; room.result = "Draw — both players agreed."; }
+      if (args.accept) { room.status = "finished"; room.result = "Draw — both players agreed."; room.clock = stoppedClock(room.clock); }
       room.drawOffer = null; return;
     }
     case "rematch": {
@@ -117,6 +177,7 @@ export function applyRoomAction(room: InternalRoom, action: ActionName, args: Re
         [room.whiteName, room.blackName] = [room.blackName, room.whiteName];
         [room.whiteToken, room.blackToken] = [room.blackToken, room.whiteToken];
         room.status = "playing"; room.result = null; room.drawOffer = null; room.rematchOffer = null;
+        startClock(room);
       } else room.rematchOffer = seat;
       return;
     }
@@ -182,7 +243,7 @@ function broadcastToGuests() {
     if (conn.open) conn.send({ kind: "push", room: roomView(session.room, token) } satisfies WirePush);
   }
 }
-async function hostCreate(args: { name: string; token: string; color: "w"|"b"|"random" }): Promise<RoomView> {
+async function hostCreate(args: { name: string; token: string; color: "w"|"b"|"random"; timeControl?: TimeControl }): Promise<RoomView> {
   closeSession();
   for (let attempt = 0; attempt < 6; attempt++) {
     const code = newCode();
@@ -292,7 +353,7 @@ async function roomAction(action: ActionName, args: Record<string, unknown>): Pr
   return guestRequest(session, action, args);
 }
 export const api = {
-  createRoom: (args: { name: string; token: string; color: "w"|"b"|"random" }) => hostCreate(args),
+  createRoom: (args: { name: string; token: string; color: "w"|"b"|"random"; timeControl?: TimeControl }) => hostCreate(args),
   joinRoom: (args: { code: string; name: string; token: string }) => guestJoin(args),
   getRoom: (args: { code: string; token: string }) => roomAction("getRoom", { ...args }),
   makeMove: (args: { code: string; token: string; from: number; to: number; promotion?: "q"|"r"|"b"|"n" }) =>
